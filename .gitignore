@@ -10,3 +10,5 @@ examples/*.py
 .pyproject
 .pydevproject
 *.orig
+build*/
+examples/grc/*.py

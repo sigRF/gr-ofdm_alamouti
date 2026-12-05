@@ -1,0 +1,21 @@
+title: The OFDM_ALAMOUTI OOT Module
+version: 1.0
+brief: Alamouti STC using OFDM modulation
+tags:
+  - sdr
+  - ofdm
+  - mimo
+  - alamouti
+author:
+  - Nikos Karamolegkos
+copyright_owner:
+  - Nikos Karamolegkos
+license: GPL-3.0-or-later
+gr_supported_version:
+  - 3.10
+repo: https://github.com/sigRF/gr-ofdm_alamouti
+website:
+description: |-
+  Two-antenna Alamouti space-time coding over OFDM.
+  The transmitter block is available; the receiver is pending.
+file_format: 1

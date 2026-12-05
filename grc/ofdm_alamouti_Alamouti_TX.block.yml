@@ -1,0 +1,54 @@
+id: ofdm_alamouti_Alamouti_TX
+label: Alamouti_TX
+category: '[ofdm_alamouti]'
+flags: [ python, cpp ]
+
+parameters:
+- id: N_data_subc
+  label: Number of symbols
+  dtype: int
+  default: '256'
+- id: N_preamble_subc
+  label: Number of preambles
+  dtype: int
+  default: '256'
+- id: channel_len
+  label: Max tap of channel
+  dtype: int
+  default: '4'
+
+inputs:
+- domain: message
+  id: tx_en
+
+outputs:
+- label: out1
+  domain: stream
+  dtype: complex
+- label: out2
+  domain: stream
+  dtype: complex
+
+asserts:
+- ${ N_data_subc > 0 and N_data_subc % 2 == 0 }
+- ${ N_preamble_subc > 0 }
+- ${ channel_len <= N_data_subc and channel_len <= N_preamble_subc }
+
+templates:
+  imports: from gnuradio import ofdm_alamouti
+  make: ofdm_alamouti.Alamouti_TX(${N_data_subc}, ${N_preamble_subc}, ${channel_len})
+
+cpp_templates:
+  includes: ['#include <gnuradio/ofdm_alamouti/Alamouti_TX.h>']
+  declarations: 'gr::ofdm_alamouti::Alamouti_TX::sptr ${id};'
+  make: 'this->${id} = gr::ofdm_alamouti::Alamouti_TX::make(${N_data_subc}, ${N_preamble_subc}, ${channel_len});'
+  link: ['gnuradio::gnuradio-ofdm_alamouti']
+
+documentation: |-
+  Two-antenna Alamouti STC transmitter using OFDM.
+
+  Each message received on tx_en emits one burst on both outputs: a cyclic-prefixed
+  preamble, an Alamouti-coded data symbol with cyclic prefix, then an equal number
+  of zero samples. The message content is ignored.
+
+file_format: 1

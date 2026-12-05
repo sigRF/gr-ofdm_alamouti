@@ -1,260 +1,159 @@
 /* -*- c++ -*- */
-/* 
- * Copyright 2017 <+YOU OR YOUR COMPANY+>.
- * 
- * This is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 3, or (at your option)
- * any later version.
- * 
- * This software is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- * 
- * You should have received a copy of the GNU General Public License
- * along with this software; see the file COPYING.  If not, write to
- * the Free Software Foundation, Inc., 51 Franklin Street,
- * Boston, MA 02110-1301, USA.
+/*
+ * Copyright 2017 Nikos Karamolegkos.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-#ifdef HAVE_CONFIG_H
-#include "config.h"
-#endif
-
-#include <gnuradio/io_signature.h>
 #include "Alamouti_TX_impl.h"
-#include <volk/volk.h>
+#include <gnuradio/fft/fft.h>
+#include <gnuradio/io_signature.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <stdexcept>
 
-namespace gr
+namespace gr {
+namespace ofdm_alamouti {
+
+Alamouti_TX::sptr
+Alamouti_TX::make(size_t N_data_subc, size_t N_preamble_subc, size_t channel_len)
 {
-  namespace ofdm_alamouti
-  {
+    return gnuradio::make_block_sptr<Alamouti_TX_impl>(
+        N_data_subc, N_preamble_subc, channel_len);
+}
 
-    Alamouti_TX::sptr
-    Alamouti_TX::make (size_t N_data_subc, size_t N_preamble_subc,
-		       size_t channel_len)
-    {
-      return gnuradio::get_initial_sptr (
-	  new Alamouti_TX_impl (N_data_subc, N_preamble_subc, channel_len));
+Alamouti_TX_impl::Alamouti_TX_impl(size_t N_data_subc,
+                                   size_t N_preamble_subc,
+                                   size_t channel_len)
+    : gr::sync_block("Alamouti_TX",
+                     gr::io_signature::make(0, 0, 0),
+                     gr::io_signature::make(2, 2, sizeof(gr_complex))),
+      d_N_data_subc(N_data_subc),
+      d_N_preamble_subc(N_preamble_subc),
+      d_channel_len(channel_len)
+{
+    if (d_N_data_subc == 0 || d_N_data_subc % 2 != 0) {
+        throw std::invalid_argument(
+            "Alamouti_TX: N_data_subc must be a positive even number");
+    }
+    if (d_N_preamble_subc == 0) {
+        throw std::invalid_argument("Alamouti_TX: N_preamble_subc must be positive");
+    }
+    if (d_channel_len > d_N_data_subc || d_channel_len > d_N_preamble_subc) {
+        throw std::invalid_argument(
+            "Alamouti_TX: channel_len must not exceed N_data_subc or N_preamble_subc");
     }
 
-    /*
-     * The private constructor
-     */
-    Alamouti_TX_impl::Alamouti_TX_impl (size_t N_data_subc,
-					size_t N_preamble_subc,
-					size_t channel_len) :
-	    gr::sync_block ("Alamouti_TX", gr::io_signature::make (0, 0, 0),
-			    gr::io_signature::make (2, 2, sizeof(gr_complex))),
-	    d_N_data_subc (N_data_subc),
-	    d_N_preamble_subc (N_preamble_subc),
-	    d_channel_len (channel_len)
-
-    {
-      d_DATA = (gr_complex*) volk_malloc ((d_N_data_subc) * sizeof(gr_complex),
-					  32);
-      d_PREAMBLE = (gr_complex*) volk_malloc (
-	  (d_N_preamble_subc) * sizeof(gr_complex), 32);
-      d_ALAMOUTI1 = (gr_complex*) volk_malloc (
-	  (d_N_data_subc) * sizeof(gr_complex), 32);
-      d_ALAMOUTI2 = (gr_complex*) volk_malloc (
-	  (d_N_data_subc) * sizeof(gr_complex), 32);
-      d_preamble = (gr_complex*) volk_malloc (
-	  (d_N_preamble_subc) * sizeof(gr_complex), 32);
-      d_alamouti1 = (gr_complex*) volk_malloc (
-	  (d_N_data_subc) * sizeof(gr_complex), 32);
-      d_alamouti2 = (gr_complex*) volk_malloc (
-	  (d_N_data_subc) * sizeof(gr_complex), 32);
-
-      d_preambleCP = (gr_complex*) volk_malloc (
-	  (d_N_preamble_subc + d_channel_len) * sizeof(gr_complex), 32);
-      d_alamouti1CP = (gr_complex*) volk_malloc (
-	  (d_N_data_subc + d_channel_len) * sizeof(gr_complex), 32);
-      d_alamouti2CP = (gr_complex*) volk_malloc (
-	  (d_N_data_subc + d_channel_len) * sizeof(gr_complex), 32);
-
-      memset (d_PREAMBLE, 0, d_N_preamble_subc * sizeof(gr_complex));
-      // create random Preambles
-      create_data (d_PREAMBLE, 1, 2, d_N_preamble_subc);
-      volk_32fc_s32fc_multiply_32fc (d_PREAMBLE, d_PREAMBLE, sqrt (2),
-				     d_N_preamble_subc);
-
-      // create random Data
-      create_data (d_DATA, 2, 1, d_N_data_subc);
-
-      for (int i = 0; i < d_N_data_subc; i = i + 2) {
-	/* first time slot */
-	d_ALAMOUTI1[i] = d_DATA[i];
-	d_ALAMOUTI2[i] = d_DATA[i + 1];
-
-	/* second time slot */
-	d_ALAMOUTI1[i + 1] = -conj (d_DATA[i + 1]);
-	d_ALAMOUTI2[i + 1] = conj (d_DATA[i]);
-
-      }
-
-      d_fft_pr = new fft::fft_complex (d_N_preamble_subc, false, 1);
-      d_fft_da = new fft::fft_complex (d_N_data_subc, false, 1);
-
-      gr_complex *d_fft_pr_in = d_fft_pr->get_inbuf ();
-      gr_complex *d_fft_da_in = d_fft_da->get_inbuf ();
-
-      memcpy (d_fft_pr_in, d_PREAMBLE, d_N_preamble_subc * sizeof(gr_complex));
-      d_fft_pr->execute ();
-      memcpy (d_preamble, d_fft_pr->get_outbuf (),
-	      d_N_preamble_subc * sizeof(gr_complex));
-
-      memcpy (d_fft_da_in, d_ALAMOUTI1, d_N_data_subc * sizeof(gr_complex));
-      d_fft_da->execute ();
-      memcpy (d_alamouti1, d_fft_da->get_outbuf (),
-	      d_N_data_subc * sizeof(gr_complex));
-
-      memcpy (d_fft_da_in, d_ALAMOUTI2, d_N_data_subc * sizeof(gr_complex));
-      d_fft_da->execute ();
-      memcpy (d_alamouti2, d_fft_da->get_outbuf (),
-	      d_N_data_subc * sizeof(gr_complex));
-
-      /* multiply with scalar */
-      volk_32fc_s32fc_multiply_32fc (
-	  d_preamble, d_preamble, sqrt (d_N_preamble_subc) / d_N_preamble_subc,
-	  d_N_preamble_subc);
-      volk_32fc_s32fc_multiply_32fc (d_alamouti1, d_alamouti1,
-				     sqrt (d_N_data_subc) / d_N_data_subc,
-				     d_N_data_subc);
-      volk_32fc_s32fc_multiply_32fc (d_alamouti2, d_alamouti2,
-				     sqrt (d_N_data_subc) / d_N_data_subc,
-				     d_N_data_subc);
-
-      // add CP at alamouti1, alamouti2 and preambles
-      for (int i = 0; i < d_channel_len; i++) {
-	d_preambleCP[i] = d_preamble[d_N_preamble_subc - d_channel_len + i];
-	d_alamouti1CP[i] = d_alamouti1[d_N_data_subc - d_channel_len + i];
-	d_alamouti2CP[i] = d_alamouti2[d_N_data_subc - d_channel_len + i];
-      }
-
-      memcpy (&d_preambleCP[d_channel_len], d_preamble,
-	      d_N_preamble_subc * sizeof(gr_complex));
-      memcpy (&d_alamouti1CP[d_channel_len], d_alamouti1,
-	      d_N_data_subc * sizeof(gr_complex));
-      memcpy (&d_alamouti2CP[d_channel_len], d_alamouti2,
-	      d_N_data_subc * sizeof(gr_complex));
-
-      d_tx1_packet = (gr_complex*) volk_malloc (
-	  (d_N_data_subc + d_N_preamble_subc + 2 * d_channel_len)
-	      * sizeof(gr_complex),
-	  32);
-      d_tx2_packet = (gr_complex*) volk_malloc (
-	  (d_N_data_subc + d_N_preamble_subc + 2 * d_channel_len)
-	      * sizeof(gr_complex),
-	  32);
-
-      /* packet 1 for antenna 1*/
-      memcpy (d_tx1_packet, d_preambleCP,
-	      (d_N_preamble_subc + d_channel_len) * sizeof(gr_complex));
-      memcpy (&d_tx1_packet[d_N_preamble_subc + d_channel_len], d_alamouti1CP,
-	      (d_N_data_subc + d_channel_len) * sizeof(gr_complex));
-
-      /* packet 2 for antenna 2*/
-      memcpy (d_tx2_packet, d_preambleCP,
-	      (d_N_preamble_subc + d_channel_len) * sizeof(gr_complex));
-      memcpy (&d_tx2_packet[d_N_preamble_subc + d_channel_len], d_alamouti2CP,
-	      (d_N_data_subc + d_channel_len) * sizeof(gr_complex));
-
-      /* packets with zeros */
-      d_tx1_packet_with_zeros = (gr_complex*) volk_malloc (
-	  2 * (d_N_data_subc + d_N_preamble_subc + 2 * d_channel_len)
-	      * sizeof(gr_complex),
-	  32);
-      d_tx2_packet_with_zeros = (gr_complex*) volk_malloc (
-	  2 * (d_N_data_subc + d_N_preamble_subc + 2 * d_channel_len)
-	      * sizeof(gr_complex),
-	  32);
-
-      memset (
-	  d_tx1_packet_with_zeros,
-	  0,
-	  2 * (d_N_data_subc + d_N_preamble_subc + 2 * d_channel_len)
-	      * sizeof(gr_complex));
-      memset (
-	  d_tx2_packet_with_zeros,
-	  0,
-	  2 * (d_N_data_subc + +d_N_preamble_subc + 2 * d_channel_len)
-	      * sizeof(gr_complex));
-      memcpy (
-	  d_tx1_packet_with_zeros,
-	  d_tx1_packet,
-	  (d_N_data_subc + d_N_preamble_subc + 2 * d_channel_len)
-	      * sizeof(gr_complex));
-      memcpy (
-	  d_tx2_packet_with_zeros,
-	  d_tx2_packet,
-	  (d_N_data_subc + d_N_preamble_subc + 2 * d_channel_len)
-	      * sizeof(gr_complex));
-
-      message_port_register_in (pmt::mp ("tx_en"));
-
+    // Random preamble on even subcarriers (odd ones stay zero), scaled by sqrt(2)
+    std::vector<gr_complex> PREAMBLE(d_N_preamble_subc, gr_complex(0, 0));
+    create_data(PREAMBLE.data(), 1, 2, d_N_preamble_subc);
+    for (auto& s : PREAMBLE) {
+        s *= std::sqrt(2.0f);
     }
 
-    /*
-     * Our virtual destructor.
-     */
-    Alamouti_TX_impl::~Alamouti_TX_impl ()
-    {
-      volk_free (d_DATA);
-      volk_free (d_PREAMBLE);
-      volk_free (d_ALAMOUTI1);
-      volk_free (d_ALAMOUTI2);
-      volk_free (d_preamble);
-      volk_free (d_alamouti1);
-      volk_free (d_alamouti2);
-      volk_free (d_preambleCP);
-      volk_free (d_alamouti1CP);
-      volk_free (d_alamouti2CP);
-      volk_free (d_tx1_packet);
-      volk_free (d_tx2_packet);
-      volk_free (d_DATA);
-      volk_free (d_tx1_packet_with_zeros);
-      volk_free (d_tx2_packet_with_zeros);
-      delete d_fft_pr;
-      delete d_fft_da;
+    // Random data on every subcarrier
+    std::vector<gr_complex> DATA(d_N_data_subc);
+    create_data(DATA.data(), 2, 1, d_N_data_subc);
+
+    // Alamouti coding across adjacent subcarrier pairs
+    std::vector<gr_complex> ALAMOUTI1(d_N_data_subc);
+    std::vector<gr_complex> ALAMOUTI2(d_N_data_subc);
+    for (size_t i = 0; i < d_N_data_subc; i += 2) {
+        /* first slot */
+        ALAMOUTI1[i] = DATA[i];
+        ALAMOUTI2[i] = DATA[i + 1];
+        /* second slot */
+        ALAMOUTI1[i + 1] = -std::conj(DATA[i + 1]);
+        ALAMOUTI2[i + 1] = std::conj(DATA[i]);
     }
 
-    int
-    Alamouti_TX_impl::work (int noutput_items,
-			    gr_vector_const_void_star &input_items,
-			    gr_vector_void_star &output_items)
-    {
-      gr_complex *out1 = (gr_complex*) output_items[0];
-      gr_complex *out2 = (gr_complex*) output_items[1];
+    const auto preambleCP = ifft_with_cp(PREAMBLE, d_channel_len);
+    const auto alamouti1CP = ifft_with_cp(ALAMOUTI1, d_channel_len);
+    const auto alamouti2CP = ifft_with_cp(ALAMOUTI2, d_channel_len);
 
-      pmt::pmt_t msg = delete_head_blocking (pmt::mp ("tx_en"));
-      memcpy (
-	  out1,
-	  d_tx1_packet_with_zeros,
-	  2 * (d_N_data_subc + d_N_preamble_subc + 2 * d_channel_len)
-	      * sizeof(gr_complex));
-      memcpy (
-	  out2,
-	  d_tx2_packet_with_zeros,
-	  2 * (d_N_data_subc + d_N_preamble_subc + 2 * d_channel_len)
-	      * sizeof(gr_complex));
+    // Packet per antenna (same preamble on both), followed by an equal run of zeros
+    const size_t packet_len = preambleCP.size() + alamouti1CP.size();
+    d_tx1_burst.assign(2 * packet_len, gr_complex(0, 0));
+    d_tx2_burst.assign(2 * packet_len, gr_complex(0, 0));
 
-      // Tell runtime system how many output items we produced.
-      return 2 * (d_N_data_subc + d_N_preamble_subc + 2 * d_channel_len);
+    auto it1 = std::copy(preambleCP.begin(), preambleCP.end(), d_tx1_burst.begin());
+    std::copy(alamouti1CP.begin(), alamouti1CP.end(), it1);
+    auto it2 = std::copy(preambleCP.begin(), preambleCP.end(), d_tx2_burst.begin());
+    std::copy(alamouti2CP.begin(), alamouti2CP.end(), it2);
+
+    message_port_register_in(pmt::mp("tx_en"));
+    set_msg_handler(pmt::mp("tx_en"),
+                    [this](const pmt::pmt_t& msg) { this->handle_tx_en(msg); });
+}
+
+Alamouti_TX_impl::~Alamouti_TX_impl() {}
+
+void Alamouti_TX_impl::handle_tx_en(const pmt::pmt_t& /*msg*/) { d_pending++; }
+
+std::vector<gr_complex> Alamouti_TX_impl::ifft_with_cp(const std::vector<gr_complex>& freq,
+                                                       size_t cp_len)
+{
+    const size_t n = freq.size();
+    fft::fft_complex_rev ifft(n, 1);
+    std::copy(freq.begin(), freq.end(), ifft.get_inbuf());
+    ifft.execute();
+    const gr_complex* time = ifft.get_outbuf();
+
+    // Unnormalized IFFT scaled by sqrt(N)/N = 1/sqrt(N)
+    const float scale = 1.0f / std::sqrt(static_cast<float>(n));
+
+    std::vector<gr_complex> out(n + cp_len);
+    for (size_t i = 0; i < cp_len; i++) {
+        out[i] = time[n - cp_len + i] * scale;
+    }
+    for (size_t i = 0; i < n; i++) {
+        out[cp_len + i] = time[i] * scale;
+    }
+    return out;
+}
+
+int Alamouti_TX_impl::work(int noutput_items,
+                           gr_vector_const_void_star& input_items,
+                           gr_vector_void_star& output_items)
+{
+    auto out1 = static_cast<gr_complex*>(output_items[0]);
+    auto out2 = static_cast<gr_complex*>(output_items[1]);
+
+    const size_t burst_len = d_tx1_burst.size();
+    size_t produced = 0;
+
+    while (produced < static_cast<size_t>(noutput_items)) {
+        if (d_offset == 0) {
+            if (d_pending == 0) {
+                break; // idle: the scheduler wakes us when a message arrives
+            }
+            d_pending--;
+        }
+        const size_t n =
+            std::min(burst_len - d_offset, static_cast<size_t>(noutput_items) - produced);
+        std::memcpy(out1 + produced, &d_tx1_burst[d_offset], n * sizeof(gr_complex));
+        std::memcpy(out2 + produced, &d_tx2_burst[d_offset], n * sizeof(gr_complex));
+        produced += n;
+        d_offset = (d_offset + n) % burst_len;
     }
 
-    void
-    Alamouti_TX_impl::create_data (gr_complex *random_symbols,
-				   int random_factor, int step, int n_items)
-    {
-      for (int i = 0; i < n_items; i = i + step) {
-	srand (i * random_factor);
-	random_symbols[i].real ((1 - 2 * (rand () % 2)) * 1);  // Real +-1
-	random_symbols[i].imag ((1 - 2 * (rand () % 2)) * 1);  // Imag +-1
-      }
-    }
+    return static_cast<int>(produced);
+}
 
-  } /* namespace ofdm_alamouti */
+void Alamouti_TX_impl::create_data(gr_complex* random_symbols,
+                                   int random_factor,
+                                   int step,
+                                   size_t n_items)
+{
+    // Deterministic QPSK (+-1 +-1j) symbols so the receiver can regenerate them
+    for (size_t i = 0; i < n_items; i += step) {
+        srand(static_cast<unsigned>(i * random_factor));
+        random_symbols[i].real(1 - 2 * (rand() % 2));
+        random_symbols[i].imag(1 - 2 * (rand() % 2));
+    }
+}
+
+} /* namespace ofdm_alamouti */
 } /* namespace gr */
-
